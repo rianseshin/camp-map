@@ -9,6 +9,11 @@ for p in data:
     assert (
         p["type"] in ["노지", "캠핑장", "여행지"] and p["region"] in areas and p["sub"]
     ), i
+    locations = p["locations"]
+    assert locations and locations[0] == [p["region"], p["sub"]], i
+    assert all(r in areas and s for r, s in locations), i
+    assert len(set(map(tuple, locations))) == len(locations), i
+    assert (p["type"] == "노지") == ("노지" in p["tags"]), i
     dt = datetime.date.fromisoformat(p["date"])
     assert (
         dt.year >= 2020

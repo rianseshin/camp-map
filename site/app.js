@@ -9,8 +9,110 @@ const esc = (s) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
 const unique = (a) => [...new Set(a)].sort((a, b) => a.localeCompare(b, 'ko'))
-const total = (rows, k, v) => rows.filter((p) => p[k] === v).length
-const norm = (s) => s.toLowerCase().replace(/\s/g, '')
+const provinces = {
+  경기도: '경기',
+  강원도: '강원',
+  강원특별자치도: '강원',
+  서울시: '서울',
+  서울특별시: '서울',
+  인천시: '인천',
+  인천광역시: '인천',
+  충청북도: '충북',
+  충청남도: '충남',
+  전라북도: '전북',
+  전북특별자치도: '전북',
+  전라남도: '전남',
+  경상북도: '경북',
+  경상남도: '경남',
+  제주특별자치도: '제주',
+  제주도: '제주',
+}
+const norm = (s) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, '')
+const total = (rows, k, v) =>
+  rows.filter((p) => (k === 'region' ? p.locations.some(([r]) => r === v) : p[k] === v)).length
+function matchesLocation(p, region, sub) {
+  return !region || p.locations.some(([r, s]) => r === region && (!sub || s === sub))
+}
+function locationLabel(p) {
+  const loc =
+    p.locations.find(([r, s]) => r === state.region && (!state.sub || s === state.sub)) ||
+    p.locations.find(([, s]) => norm($('query').value).includes(s)) ||
+    p.locations[0]
+  return loc.join(' · ') + (p.locations.length > 1 ? ' 외 ' + (p.locations.length - 1) + '곳' : '')
+}
+function indexRow(p) {
+  const locations = p.locations || [[p.region, p.sub]]
+  const fields = [p.title, p.type, ...p.tags, p.snippet, ...(p.places || []), ...(p.keywords || [])]
+  for (const [r, s] of locations) {
+    fields.push(r.split('/')[0] + s, s)
+    for (const [long, short] of Object.entries(provinces))
+      if (short === r.split('/')[0]) fields.push(long + s)
+  }
+  return { ...p, locations, year: p.date.slice(0, 4), search: fields.map(norm).join(' ') }
+}
+function queryMatches(input) {
+  const tokens = input
+    .normalize('NFKC')
+    .replace(/[’‘“”'"#]/g, '')
+    .split(/[\s/,·|>+]+/)
+    .filter(Boolean)
+  const checks = tokens.flatMap((token) => {
+    const parts = []
+    let term = norm(token)
+    if (!term) return []
+    const long = Object.keys(provinces).find((k) => term.startsWith(k))
+    if (long) term = provinces[long] + term.slice(long.length)
+    term = term.replace(/노지캠핑장?$/, '노지')
+    const type = types.find(
+      (t) =>
+        term === t ||
+        (term.endsWith(t) &&
+          (townIndex.has(term.slice(0, -t.length)) || regions.includes(term.slice(0, -t.length)))),
+    )
+    if (type) {
+      parts.push((p) => p.type === type)
+      term = term.slice(0, -type.length)
+    }
+    if (!term) return parts
+    const region = regions.find((r) => term === r.split('/')[0])
+    if (region) parts.push((p) => matchesLocation(p, region))
+    else {
+      const pairs = townIndex.get(term)
+      if (pairs) parts.push((p) => pairs.some(([r, s]) => matchesLocation(p, r, s)))
+      else parts.push((p) => p.search.includes(term))
+    }
+    return parts
+  })
+  return (p) => checks.every((check) => check(p))
+}
+const townIndex = new Map()
+function indexTowns(rows) {
+  townIndex.clear()
+  for (const p of rows)
+    for (const [r, s] of p.locations) {
+      const names = new Set([s, s.length > 2 ? s.replace(/[군구]$/, '') : s])
+      if (!/[군구시]$/.test(s)) {
+        if (
+          /^(연천|가평|양평|홍천|횡성|영월|평창|정선|철원|화천|양구|인제|고성|양양|보은|옥천|영동|증평|진천|괴산|음성|단양|금산|부여|서천|청양|홍성|예산|태안|완주|진안|무주|장수|임실|순창|고창|부안|담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안|의성|청송|영양|영덕|청도|고령|성주|칠곡|예천|봉화|울진|울릉|군위|의령|함안|창녕|남해|하동|산청|함양|거창|합천)$/.test(
+            s,
+          )
+        )
+          names.add(s + '군')
+        else names.add(s + '시')
+      }
+      for (const name of names)
+        for (const key of [norm(name), norm(r.split('/')[0] + name)]) {
+          if (key.length < 2) continue
+          if (!townIndex.has(key)) townIndex.set(key, [])
+          const pairs = townIndex.get(key)
+          if (!pairs.some(([a, b]) => a === r && b === s)) pairs.push([r, s])
+        }
+    }
+}
 let data = [],
   hits = [],
   limit = 40,
@@ -119,24 +221,27 @@ function render() {
   buttons(
     'sub',
     state.region
-      ? ['', ...unique(data.filter((p) => p.region === state.region).map((p) => p.sub))]
+      ? [
+          '',
+          ...unique(
+            data.flatMap((p) => p.locations.filter(([r]) => r === state.region).map(([, s]) => s)),
+          ),
+        ]
       : [],
   )
   buttons('season', ['', ...seasons])
   buttons('tags', tags)
-  const terms = $('query').value.trim().toLowerCase().split(/\s+/)
+  const matches = queryMatches($('query').value)
   const pass = data.filter(
     (p) =>
       (!state.type || (state.type === '즐겨찾기' ? stars.has(p.id) : p.type === state.type)) &&
       (!state.season || p.season === state.season) &&
       (!$('year').value || p.year === $('year').value) &&
       state.tags.every((t) => p.tags.includes(t)) &&
-      terms.every((t) => p.search.includes(t)),
+      matches(p),
   )
   map(pass)
-  hits = pass.filter(
-    (p) => (!state.region || p.region === state.region) && (!state.sub || p.sub === state.sub),
-  )
+  hits = pass.filter((p) => matchesLocation(p, state.region, state.sub))
   hits.sort(
     [
       (a, b) => b.date.localeCompare(a.date),
@@ -175,7 +280,7 @@ function card(p) {
     '">' +
     p.type +
     '</b><div class="body"><div class="meta">' +
-    esc(p.region + ' · ' + p.sub) +
+    esc(locationLabel(p)) +
     '<time>' +
     p.date.replaceAll('-', '.') +
     '</time></div><h3 title="' +
@@ -226,7 +331,7 @@ function stats() {
     '방문 통계 · 후기 ' + hits.length + '건',
     [
       ['year', '발행 연도', years],
-      ['region', '지역', regions],
+      ['region', '지역별 후기 (여러 지역은 각각 집계)', regions],
       ['season', '계절', seasons],
       ['type', '구분', types],
     ]
@@ -298,11 +403,8 @@ if (matchMedia('(max-width:950px)').matches) document.querySelector('details').o
   : fetch('posts.json', { cache: 'no-cache' }).then((r) => r.json())
 )
   .then((rows) => {
-    data = rows.map((p) => ({
-      ...p,
-      year: p.date.slice(0, 4),
-      search: norm([p.title, p.region, p.sub, p.type, ...p.tags, p.snippet].join(' ')),
-    }))
+    data = rows.map(indexRow)
+    indexTowns(data)
     years = unique(data.map((p) => p.year)).reverse()
     years.forEach((y) => $('year').add(new Option(y + '년', y)))
     tags = unique(data.flatMap((p) => p.tags)).sort(

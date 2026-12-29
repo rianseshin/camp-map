@@ -155,10 +155,124 @@ patterns = {
 }
 
 
+# Keep linked regions and towns together, never combine separate lists.
+towns = {}
+for province, names in areas.items():
+    for town in names.split():
+        towns.setdefault(town, []).append(province)
+town_pattern = re.compile(
+    r"(?<![가-힣])("
+    + "|".join(sorted(towns, key=len, reverse=True))
+    + r")(?:시|군)?(?=$|[^가-힣])"
+)
+islands = {
+    "강화도": "강화군",
+    "교동도": "강화군",
+    "석모도": "강화군",
+    "영종도": "중구",
+    "무의도": "중구",
+    "실미도": "중구",
+    "옹진군": "옹진군",
+    "신시모도": "옹진군",
+    "영흥도": "옹진군",
+    "장봉도": "옹진군",
+}
+
+
+def index_places(title, addresses, lines, primary):
+    result = []
+
+    def add(r, s):
+        if r and s and [r, s] not in result:
+            result.append([r, s])
+
+    # Accept short section headings in roundups. Narrative mentions often
+    # describe previous trips, plans or links to unrelated reviews.
+    sections = []
+    for line in lines:
+        x = unicodedata.normalize("NFC", line).strip()
+        if (
+            len(x) <= 36
+            and re.match(
+                r"^(경기도|강원도|충북|충남|경북|경남|전북|전남|인천|서울) ", x
+            )
+            and not re.search(r"[.?!]|근교|인근|모임|추천|가볼만한", x)
+        ):
+            sections.append(x)
+    for part in [title] + (
+        sections
+        if len(set(sections)) >= 3
+        and sum(
+            len(z) < 21 and bool(re.search("차박지|캠핑장|노지", z))
+            for z in set(sections)
+        )
+        >= 3
+        else []
+    ):
+        for m in town_pattern.finditer(part):
+            s = m[1]
+            if re.match(r"\s*(근교|인근|보다)", part[m.end() :]):
+                continue
+            prefix = part[: m.start()].rstrip()
+            if s == "장흥" and "양주" in prefix:
+                continue
+            if (
+                s in ("동해", "남해", "장수", "영양", "구리", "기장", "예산", "영동")
+                and not any(prefix.endswith(k) for k in aliases)
+                and not m[0].endswith(("시", "군"))
+            ):
+                continue
+            if s in ("대전", "광주", "대구", "울산", "부산", "세종") and not (
+                s == "광주" and prefix.endswith(("경기", "경기도"))
+            ):
+                continue
+            options = towns[s]
+            r = next(
+                (
+                    r
+                    for k, r in aliases.items()
+                    if prefix.endswith((k, k + "도", k + "광역시")) and r in options
+                ),
+                None,
+            )
+            if not r and len(options) == 1:
+                r = options[0]
+            if r:
+                add(r, s)
+        for word, s in islands.items():
+            if word in part:
+                add("인천", s)
+        if "진해" in part and "경남" in part:
+            add("경남/부산/울산", "창원")
+    add(*primary)
+    for address in addresses:
+        add(*locate("", [address], ""))
+    return result
+
+
+def finalize(item, fix):
+    item.update(fix)
+    r, s = item["locations"][0]
+    item.update(region=r, sub=s)
+    tags = item["tags"]
+    if item["type"] == "노지":
+        if "노지" not in tags:
+            tags.insert(0, "노지")
+    elif "노지" in tags:
+        tags.remove("노지")
+    if item["type"] == "여행지":
+        item["tags"] = [
+            t
+            for t in tags
+            if t not in ("차박", "오토캠핑") or t in item["title"].replace(" ", "")
+        ]
+    return item
+
+
 def parse(i, p):
     title, d, c = p
     if re.search(
-        "리포트|초대합니다|모집|좋아하는 이유|좋은 진짜 이유|^.{0,12}준비물 리스트|^공지|장비 리뷰",
+        "리포트|밴드 개설|초대합니다|모집|좋아하는 이유|좋은 진짜 이유|^.{0,12}준비물 리스트|^공지|장비 리뷰",
         title,
     ):
         return
@@ -172,6 +286,15 @@ def parse(i, p):
         raise ValueError("본문 확인 필요 " + i)
     region, sub = locate(
         title, [a.get_text(strip=True) for a in soup.select(".se-map-address")], body
+    )
+    addresses = [x.get_text(strip=True) for x in soup.select(".se-map-address")]
+    locations = index_places(title, addresses, lines, (region, sub))
+    names = list(
+        dict.fromkeys(
+            x.get_text(strip=True)
+            for x in soup.select(".se-map-title")
+            if x.get_text(strip=True)
+        )
     )
     dt = soup.select_one(".blog_date")
     nums = re.findall(r"\d+", dt.text if dt else d)
@@ -196,7 +319,11 @@ def parse(i, p):
         return
     t = title.replace(" ", "")
     b = body.replace(" ", "")
-    if re.search("노지|오지캠핑|스텔스차박|무료차박", t):
+    if re.search(r"(?:차박|캠핑장?|야영)(금지|불가|[xX])", t) and re.search(
+        "여행|트레킹|드라이브", t
+    ):
+        kind = "여행지"
+    elif re.search("노지|오지캠핑|스텔스차박|무료차박", t):
         kind = "노지"
     elif re.search("캠핑장(?!소)|야영장|캠프장|오토캠핑|관광농원|글램핑", t):
         kind = "캠핑장"
@@ -245,6 +372,8 @@ def parse(i, p):
         type=kind,
         region=region,
         sub=sub,
+        locations=locations,
+        places=names,
         season=["겨울", "봄", "여름", "가을"][date.month % 12 // 3],
         tags=tags,
         snippet=snippet[:100] + ("…" if len(snippet) > 100 else ""),
@@ -268,6 +397,7 @@ if __name__ == "__main__":
         item = old.get(i)
         if (
             not item
+            or not item.get("locations")
             or item["title"] != rows[i][0]
             or item["thumb"] == "hero.webp"
             or os.getenv("FULL") == "1"
@@ -276,17 +406,11 @@ if __name__ == "__main__":
                 (cache / i).unlink(missing_ok=True)
             item = parse(i, rows[i])
         if item:
-            item.update(fixes.get(i, {}))
-            if item["type"] == "여행지":
-                item["tags"] = [
-                    tag
-                    for tag in item["tags"]
-                    if tag not in ("차박", "노지", "오토캠핑")
-                    or tag in item["title"].replace(" ", "")
-                ]
-            if item["region"] not in areas:
-                raise ValueError("지역 보정 필요 " + i)
-            return item
+            if not item["locations"]:
+                if not fixes.get(i, {}).get("region"):
+                    raise ValueError("지역 보정 필요 " + i)
+                item["locations"] = [[fixes[i]["region"], fixes[i]["sub"]]]
+            return finalize(item, fixes.get(i, {}))
 
     with ThreadPoolExecutor(3) as pool:
         data = [p for p in pool.map(process, rows) if p]

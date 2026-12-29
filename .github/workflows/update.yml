@@ -35,6 +35,7 @@ jobs:
           FULL: ${{ inputs.full && '1' || '0' }}
         run: python collect.py
       - run: python verify.py
+      - run: node test_search.cjs
       - id: save
         run: |
           git add site/posts.json site/thumb
