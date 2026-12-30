@@ -11,13 +11,14 @@ on:
   schedule:
     - cron: '17 21 * * *'
 concurrency:
-  group: pages
+  group: camp-pages
   cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 45
     permissions:
       contents: write
     outputs:
@@ -33,7 +34,12 @@ jobs:
       - if: github.event_name != 'push'
         env:
           FULL: ${{ inputs.full && '1' || '0' }}
-        run: python collect.py
+        run: |
+          for delay in 0 30 90; do
+            sleep "$delay"
+            if python collect.py; then exit 0; fi
+          done
+          exit 1
       - run: python verify.py
       - run: node test_search.cjs
       - id: save
@@ -45,7 +51,9 @@ jobs:
             git commit -m "Refresh public travel reviews"
             git push origin HEAD:main
           elif [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            exit 0
+            if curl -fsSL --max-time 30 "https://rianseshin.github.io/camp-map/posts.json?check=$GITHUB_RUN_ID" -o "$RUNNER_TEMP/live.json" && cmp -s site/posts.json "$RUNNER_TEMP/live.json"; then
+              exit 0
+            fi
           fi
           echo "deploy=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v3
@@ -55,7 +63,8 @@ jobs:
   publish:
     needs: build
     if: needs.build.outputs.deploy == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 45
     permissions:
       pages: write
       id-token: write
