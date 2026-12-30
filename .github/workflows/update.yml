@@ -11,13 +11,13 @@ on:
   schedule:
     - cron: '17 21 * * *'
 concurrency:
-  group: camp-pages
+  group: camp-map-${{ github.event_name }}
   cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       contents: write
@@ -61,9 +61,10 @@ jobs:
         with:
           path: site
   publish:
+    concurrency: camp-map-publish
     needs: build
     if: needs.build.outputs.deploy == 'true'
-    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       pages: write

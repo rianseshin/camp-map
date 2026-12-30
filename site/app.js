@@ -398,15 +398,34 @@ document.addEventListener(
   true,
 )
 if (matchMedia('(max-width:950px)').matches) document.querySelector('details').open = false
-;(window.embeddedRows
-  ? Promise.resolve(window.embeddedRows)
-  : fetch('posts.json', { cache: 'no-cache' }).then((r) => r.json())
-)
-  .then((rows) => {
+let checkedAt = 0
+let checking = false
+let previousJson = ''
+async function refreshReviews() {
+  if (checking) return
+  checking = true
+  try {
+    let rows = window.embeddedRows
+    if (!rows) {
+      const response = await fetch('posts.json', { cache: 'no-cache' })
+      if (!response.ok) throw Error('HTTP ' + response.status)
+      const json = await response.text()
+      if (json === previousJson) {
+        checkedAt = Date.now()
+        return
+      }
+      rows = JSON.parse(json)
+      if (!Array.isArray(rows) || !rows.length) throw Error('Missing reviews')
+      previousJson = json
+    }
+    checkedAt = Date.now()
+    const selectedYear = $('year').value
+    $('year').length = 1
     data = rows.map(indexRow)
     indexTowns(data)
     years = unique(data.map((p) => p.year)).reverse()
     years.forEach((y) => $('year').add(new Option(y + '년', y)))
+    if (years.includes(selectedYear)) $('year').value = selectedYear
     tags = unique(data.flatMap((p) => p.tags)).sort(
       (a, b) =>
         data.filter((p) => p.tags.includes(b)).length - data.filter((p) => p.tags.includes(a)).length,
@@ -422,10 +441,22 @@ if (matchMedia('(max-width:950px)').matches) document.querySelector('details').o
     $('stats').onclick = stats
     $('random').onclick = draw
     $('reset').onclick = reset
-    reset()
-  })
-  .catch((e) => {
-    $('numbers').textContent = '후기를 불러오지 못했습니다. 새로고침해 주세요.'
+    if (state) render()
+    else reset()
+  } catch (e) {
+    if (!data.length) $('numbers').textContent = '후기를 불러오지 못했습니다. 새로고침해 주세요.'
     console.error(e)
-  })
+  } finally {
+    checking = false
+  }
+}
+refreshReviews()
+if (!window.embeddedRows) {
+  const checkIfDue = () => {
+    if (!document.hidden && Date.now() - checkedAt >= 15 * 60 * 1000) refreshReviews()
+  }
+  document.addEventListener('visibilitychange', checkIfDue)
+  addEventListener('pageshow', checkIfDue)
+  setInterval(checkIfDue, 15 * 60 * 1000)
+}
 addEventListener('scroll', () => $('top').classList.toggle('visible', scrollY > 420))
